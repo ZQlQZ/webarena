@@ -1,5 +1,11 @@
 """Tools to generate from OpenAI prompts.
-Adopted from https://github.com/zeno-ml/zeno-build/"""
+
+The original implementation targets the pre-1.0 OpenAI SDK.  Keep that
+behaviour when the legacy SDK is installed, but do not make importing the
+benchmark evaluator depend on it: most WebArena tasks do not use an LLM judge.
+"""
+
+from __future__ import annotations
 
 import asyncio
 import logging
@@ -8,10 +14,48 @@ import random
 import time
 from typing import Any
 
-import aiolimiter
-import openai
-import openai.error
-from tqdm.asyncio import tqdm_asyncio
+
+class WebArenaLLMJudgeUnavailable(RuntimeError):
+    """Raised when a fuzzy/UA evaluator needs the legacy OpenAI SDK."""
+
+
+def _legacy_openai() -> Any:
+    """Return the SDK expected by the original judge implementation."""
+    try:
+        import openai
+        import openai.error
+    except ImportError as exc:
+        raise WebArenaLLMJudgeUnavailable(
+            "WebArena's fuzzy/UA evaluator requires the legacy OpenAI SDK "
+            "(openai==0.27.x). This run is configured to skip LLM-judge tasks."
+        ) from exc
+
+    if not hasattr(openai, "ChatCompletion") or not hasattr(openai, "error"):
+        raise WebArenaLLMJudgeUnavailable(
+            "WebArena's fuzzy/UA evaluator requires the legacy OpenAI SDK "
+            "(openai==0.27.x); the installed SDK is incompatible."
+        )
+    return openai
+
+
+def _async_limiter(requests_per_minute: int) -> Any:
+    try:
+        import aiolimiter
+    except ImportError as exc:
+        raise WebArenaLLMJudgeUnavailable(
+            "WebArena's fuzzy/UA evaluator requires aiolimiter."
+        ) from exc
+    return aiolimiter.AsyncLimiter(requests_per_minute)
+
+
+async def _gather_with_progress(*coroutines: Any) -> list[Any]:
+    try:
+        from tqdm.asyncio import tqdm_asyncio
+    except ImportError as exc:
+        raise WebArenaLLMJudgeUnavailable(
+            "WebArena's fuzzy/UA evaluator requires tqdm."
+        ) from exc
+    return await tqdm_asyncio.gather(*coroutines)
 
 
 def retry_with_exponential_backoff(  # type: ignore
@@ -20,11 +64,12 @@ def retry_with_exponential_backoff(  # type: ignore
     exponential_base: float = 2,
     jitter: bool = True,
     max_retries: int = 3,
-    errors: tuple[Any] = (openai.error.RateLimitError,),
+    errors: tuple[Any, ...] | None = None,
 ):
     """Retry a function with exponential backoff."""
 
     def wrapper(*args, **kwargs):  # type: ignore
+        retry_errors = errors or (_legacy_openai().error.RateLimitError,)
         # Initialize variables
         num_retries = 0
         delay = initial_delay
@@ -34,7 +79,7 @@ def retry_with_exponential_backoff(  # type: ignore
             try:
                 return func(*args, **kwargs)
             # Retry on specified errors
-            except errors as e:
+            except retry_errors as e:
                 # Increment retries
                 num_retries += 1
 
@@ -63,8 +108,9 @@ async def _throttled_openai_completion_acreate(
     temperature: float,
     max_tokens: int,
     top_p: float,
-    limiter: aiolimiter.AsyncLimiter,
+    limiter: Any,
 ) -> dict[str, Any]:
+    openai = _legacy_openai()
     async with limiter:
         for _ in range(3):
             try:
@@ -112,10 +158,11 @@ async def agenerate_from_openai_completion(
         raise ValueError(
             "OPENAI_API_KEY environment variable must be set when using OpenAI API."
         )
+    openai = _legacy_openai()
     openai.api_key = os.environ["OPENAI_API_KEY"]
     openai.organization = os.environ.get("OPENAI_ORGANIZATION", "")
 
-    limiter = aiolimiter.AsyncLimiter(requests_per_minute)
+    limiter = _async_limiter(requests_per_minute)
     async_responses = [
         _throttled_openai_completion_acreate(
             engine=engine,
@@ -127,7 +174,7 @@ async def agenerate_from_openai_completion(
         )
         for prompt in prompts
     ]
-    responses = await tqdm_asyncio.gather(*async_responses)
+    responses = await _gather_with_progress(*async_responses)
     return [x["choices"][0]["text"] for x in responses]
 
 
@@ -145,6 +192,7 @@ def generate_from_openai_completion(
         raise ValueError(
             "OPENAI_API_KEY environment variable must be set when using OpenAI API."
         )
+    openai = _legacy_openai()
     openai.api_key = os.environ["OPENAI_API_KEY"]
     openai.organization = os.environ.get("OPENAI_ORGANIZATION", "")
     response = openai.Completion.create(  # type: ignore
@@ -165,8 +213,9 @@ async def _throttled_openai_chat_completion_acreate(
     temperature: float,
     max_tokens: int,
     top_p: float,
-    limiter: aiolimiter.AsyncLimiter,
+    limiter: Any,
 ) -> dict[str, Any]:
+    openai = _legacy_openai()
     async with limiter:
         for _ in range(3):
             try:
@@ -217,10 +266,11 @@ async def agenerate_from_openai_chat_completion(
         raise ValueError(
             "OPENAI_API_KEY environment variable must be set when using OpenAI API."
         )
+    openai = _legacy_openai()
     openai.api_key = os.environ["OPENAI_API_KEY"]
     openai.organization = os.environ.get("OPENAI_ORGANIZATION", "")
 
-    limiter = aiolimiter.AsyncLimiter(requests_per_minute)
+    limiter = _async_limiter(requests_per_minute)
     async_responses = [
         _throttled_openai_chat_completion_acreate(
             model=engine,
@@ -232,7 +282,7 @@ async def agenerate_from_openai_chat_completion(
         )
         for message in messages_list
     ]
-    responses = await tqdm_asyncio.gather(*async_responses)
+    responses = await _gather_with_progress(*async_responses)
     return [x["choices"][0]["message"]["content"] for x in responses]
 
 
@@ -250,6 +300,7 @@ def generate_from_openai_chat_completion(
         raise ValueError(
             "OPENAI_API_KEY environment variable must be set when using OpenAI API."
         )
+    openai = _legacy_openai()
     openai.api_key = os.environ["OPENAI_API_KEY"]
     openai.organization = os.environ.get("OPENAI_ORGANIZATION", "")
 
@@ -280,6 +331,7 @@ def fake_generate_from_openai_chat_completion(
         raise ValueError(
             "OPENAI_API_KEY environment variable must be set when using OpenAI API."
         )
+    openai = _legacy_openai()
     openai.api_key = os.environ["OPENAI_API_KEY"]
     openai.organization = os.environ.get("OPENAI_ORGANIZATION", "")
     answer = "Let's think step-by-step. This page shows a list of links and buttons. There is a search box with the label 'Search query'. I will click on the search box to type the query. So the action I will perform is \"click [60]\"."
