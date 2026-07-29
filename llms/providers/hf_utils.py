@@ -1,6 +1,3 @@
-from text_generation import Client
-
-
 def generate_from_huggingface_completion(
     prompt: str,
     model_endpoint: str,
@@ -9,6 +6,8 @@ def generate_from_huggingface_completion(
     max_new_tokens: int,
     stop_sequences: list[str] | None = None,
 ) -> str:
+    from text_generation import Client
+
     client = Client(model_endpoint, timeout=60)
     generation: str = client.generate(
         prompt=prompt,

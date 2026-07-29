@@ -1,12 +1,7 @@
 import argparse
 from typing import Any
 
-from llms import (
-    generate_from_huggingface_completion,
-    generate_from_openai_chat_completion,
-    generate_from_openai_completion,
-    lm_config,
-)
+from llms import lm_config
 
 APIInput = str | list[Any] | dict[str, Any]
 
@@ -18,6 +13,8 @@ def call_llm(
     response: str
     if lm_config.provider == "openai":
         if lm_config.mode == "chat":
+            from llms.providers.openai_utils import generate_from_openai_chat_completion
+
             assert isinstance(prompt, list)
             response = generate_from_openai_chat_completion(
                 messages=prompt,
@@ -29,6 +26,8 @@ def call_llm(
                 stop_token=None,
             )
         elif lm_config.mode == "completion":
+            from llms.providers.openai_utils import generate_from_openai_completion
+
             assert isinstance(prompt, str)
             response = generate_from_openai_completion(
                 prompt=prompt,
@@ -43,6 +42,8 @@ def call_llm(
                 f"OpenAI models do not support mode {lm_config.mode}"
             )
     elif lm_config.provider == "huggingface":
+        from llms.providers.hf_utils import generate_from_huggingface_completion
+
         assert isinstance(prompt, str)
         response = generate_from_huggingface_completion(
             prompt=prompt,
